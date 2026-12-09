@@ -62,3 +62,39 @@ fn errors_say_which_file() {
         "{e}"
     );
 }
+
+#[test]
+fn other_places_use_their_own_rule() {
+    use heat_log::check_csv_for;
+    // A Chicago night at 64°F breaks the 66°F night minimum; no outdoor data is needed.
+    let indoor = "Timestamp,Temperature_Fahrenheit\n\
+2026-01-05 02:00:00,64.0\n\
+2026-01-05 08:00:00,67.0\n\
+2026-01-05 09:00:00,67.0\n\
+2026-01-05 15:00:00,70.0\n";
+    let c = check_csv_for(indoor, "", "chicago").unwrap();
+    let csv = c.csv();
+    assert!(
+        csv.contains("2026-01-05,02:00,64.0,,66.0,violation\n"),
+        "{csv}"
+    );
+    assert!(csv.contains("2026-01-05,08:00,67.0,,66.0,ok\n"));
+    assert!(csv.contains("2026-01-05,09:00,67.0,,68.0,violation\n"));
+    assert!(csv.contains("2026-01-05,15:00,70.0,,68.0,ok\n"));
+    let html = c.html();
+    assert!(html.contains("<th>Law checked</th><td>Chicago:"), "{html}");
+    assert!(html.contains("<th>Hours below the legal minimum</th><td>2</td>"));
+    assert!(html.contains("<td>2026-01-05</td><td>2am–3am, 9am–10am</td>"));
+    // Only NYC's rule needs outdoor temperatures, so no "possible" hours or note.
+    assert!(!html.contains("possible"));
+
+    // The old entry point is NYC.
+    assert_eq!(
+        check_csv(indoor, "").unwrap().csv(),
+        check_csv_for(indoor, "", "nyc").unwrap().csv()
+    );
+    assert!(check_csv_for(indoor, "", "custom:bad")
+        .err()
+        .unwrap()
+        .contains("custom rule"));
+}

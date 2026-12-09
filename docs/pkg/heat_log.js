@@ -49,7 +49,7 @@ export class Checked {
 if (Symbol.dispose) Checked.prototype[Symbol.dispose] = Checked.prototype.free;
 
 /**
- * Checks an indoor log against the law. `outdoor_csv` may be empty.
+ * Checks an indoor log against New York City's heat law. `outdoor_csv` may be empty.
  * @param {string} indoor_csv
  * @param {string} outdoor_csv
  * @returns {Checked}
@@ -74,6 +74,36 @@ export function check_csv(indoor_csv, outdoor_csv) {
 }
 
 /**
+ * Checks an indoor log against the heat rule of `place` (an id from
+ * [`Rule::IDS`] or a `custom:` rule). `outdoor_csv` may be empty.
+ * @param {string} indoor_csv
+ * @param {string} outdoor_csv
+ * @param {string} place
+ * @returns {Checked}
+ */
+export function check_csv_for(indoor_csv, outdoor_csv, place) {
+    let ptr0, len0, ptr1, len1, ptr2, len2;
+    try {
+        ptr0 = passStringToWasm0(indoor_csv, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(outdoor_csv, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+        ptr2 = passStringToWasm0(place, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len2 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.check_csv_for(ptr0, len0, ptr1, len1, ptr2, len2);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return Checked.__wrap(ret[0]);
+}
+
+/**
  * First and last date in an indoor log, as "YYYY-MM-DD YYYY-MM-DD" (to fetch outdoor data for).
  * @param {string} indoor_csv
  * @returns {string}
@@ -85,6 +115,32 @@ export function date_range(indoor_csv) {
         const ptr0 = passStringToWasm0(indoor_csv, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.date_range(ptr0, len0);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * The rule for a place id (see [`Rule::from_id`]) as an HTML list, for the page.
+ * @param {string} place
+ * @returns {string}
+ */
+export function rule_summary(place) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(place, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.rule_summary(ptr0, len0);
         var ptr2 = ret[0];
         var len2 = ret[1];
         if (ret[3]) {

@@ -1,12 +1,15 @@
-//! Turns a home thermometer's CSV export into an hour-by-hour check against
-//! New York City's heat law (NYC Admin. Code §27-2029):
+//! Turns a home thermometer's CSV export into an hour-by-hour check against a
+//! heat law. The default is New York City's (NYC Admin. Code §27-2029):
 //!
 //! - Heat season is October 1 to May 31.
 //! - 6am to 10pm: at least 68°F inside whenever it is below 55°F outside.
 //! - 10pm to 6am: at least 62°F inside, whatever the outdoor temperature.
 //!
+//! [`Rule::from_id`] adds Chicago, Massachusetts, Washington DC, Philadelphia,
+//! Minnesota and custom rules.
+//!
 //! All parsing and checking happens here, in plain Rust; `web/` is a thin page
-//! around [`check_csv`] and [`date_range`].
+//! around [`check_csv_for`], [`rule_summary`] and [`date_range`].
 
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
@@ -48,33 +51,311 @@ impl Status {
     }
 }
 
-/// The legal minimum for an hour (if any), and whether the reading breaks it.
-pub fn check(hour: Hour, indoor: f64, outdoor: Option<f64>) -> (Status, Option<f64>) {
-    if !(hour.m >= 10 || hour.m <= 5) {
-        return (Status::OutOfSeason, None);
-    }
-    let required = if (6..22).contains(&hour.h) {
-        match outdoor {
-            Some(o) if o < 55.0 => Some(68.0),
-            Some(_) => None,
-            None => {
-                return (
-                    if indoor < 68.0 {
-                        Status::Possible
-                    } else {
-                        Status::Ok
-                    },
-                    None,
-                )
-            }
+/// A heat rule: a season, a daytime window and two minimums, in °F.
+///
+/// Hours are clock hours in the logger's local time. `day_start..day_end` are
+/// the hours checked against `day_min`; every other hour in season is checked
+/// against `night_min`. Where a law changes on the half hour, the preset puts
+/// the mixed hour on the side with the lower minimum, so a log never overstates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rule {
+    /// Short name for the printed log, e.g. "Chicago".
+    pub name: String,
+    /// The law, for the printed log.
+    pub citation: String,
+    /// First day of heat season, (month, day).
+    pub season_start: (u32, u32),
+    /// Last day of heat season, inclusive.
+    pub season_end: (u32, u32),
+    pub day_start: u32,
+    pub day_end: u32,
+    pub day_min: f64,
+    pub night_min: f64,
+    /// NYC only: the daytime minimum applies only when it is colder than this outside.
+    pub day_only_below_outdoor: Option<f64>,
+    /// The rule in plain words, one line per item, as the law states it.
+    pub summary: Vec<String>,
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+fn month_day((m, d): (u32, u32)) -> String {
+    format!("{} {d}", MONTHS[(m as usize).clamp(1, 12) - 1])
+}
+
+impl Rule {
+    /// The ids accepted by [`Rule::from_id`], in the order the page lists them.
+    pub const IDS: [&'static str; 6] = [
+        "nyc",
+        "chicago",
+        "massachusetts",
+        "dc",
+        "philadelphia",
+        "minnesota",
+    ];
+
+    /// New York City Housing Maintenance Code §27-2029.
+    pub fn nyc() -> Rule {
+        Rule {
+            name: "New York City".into(),
+            citation: "NYC Housing Maintenance Code §27-2029".into(),
+            season_start: (10, 1),
+            season_end: (5, 31),
+            day_start: 6,
+            day_end: 22,
+            day_min: 68.0,
+            night_min: 62.0,
+            day_only_below_outdoor: Some(55.0),
+            summary: vec![
+                "6am to 10pm: at least 68°F inside whenever it is below 55°F outside.".into(),
+                "10pm to 6am: at least 62°F inside, whatever the weather.".into(),
+            ],
         }
-    } else {
-        Some(62.0)
-    };
-    match required {
-        Some(r) if indoor < r => (Status::Violation, required),
-        _ => (Status::Ok, required),
     }
+
+    /// A preset by id (see [`Rule::IDS`]), or a custom rule written as
+    /// `custom:MM-DD,MM-DD,DAY_START,DAY_END,DAY_MIN,NIGHT_MIN`
+    /// (season start and end inclusive, hours 0–24, minimums in °F).
+    pub fn from_id(id: &str) -> Result<Rule, String> {
+        let id = id.trim();
+        let fixed = |name: &str,
+                     citation: &str,
+                     season: ((u32, u32), (u32, u32)),
+                     day: (u32, u32),
+                     mins: (f64, f64),
+                     summary: &[&str]| Rule {
+            name: name.into(),
+            citation: citation.into(),
+            season_start: season.0,
+            season_end: season.1,
+            day_start: day.0,
+            day_end: day.1,
+            day_min: mins.0,
+            night_min: mins.1,
+            day_only_below_outdoor: None,
+            summary: summary.iter().map(|s| s.to_string()).collect(),
+        };
+        Ok(match id {
+            "" | "nyc" => Rule::nyc(),
+            // 68°F 8:30am–10:30pm, 66°F 10:30pm–8:30am, September 15 until June 1.
+            // The 8am and 10pm clock hours straddle the change, so they get 66°F.
+            "chicago" => fixed(
+                "Chicago",
+                "Chicago Municipal Code 14X-8-802.2.2 (Heat Ordinance), buildings with central heat the tenant does not control",
+                ((9, 15), (5, 31)),
+                (9, 22),
+                (68.0, 66.0),
+                &[
+                    "8:30am to 10:30pm: at least 68°F inside.",
+                    "10:30pm to 8:30am: at least 66°F inside.",
+                    "The 8am and 10pm clock hours straddle the change and are checked against 66°F.",
+                ],
+            ),
+            // 105 CMR 410.180: 68°F 7:00am–11:00pm, 64°F 11:01pm–6:59am, September 15 through May 31.
+            "massachusetts" => fixed(
+                "Massachusetts (including Boston)",
+                "State Sanitary Code, 105 CMR 410.180 (as amended 2023)",
+                ((9, 15), (5, 31)),
+                (7, 23),
+                (68.0, 64.0),
+                &[
+                    "7am to 11pm: at least 68°F inside.",
+                    "11pm to 7am: at least 64°F inside.",
+                    "A local board of health may end the season as early as May 15 or start it as late as September 30.",
+                ],
+            ),
+            // 14 DCMR 501: 68°F 6:30am–11pm, 65°F 11pm–6:30am, October 1 to May 1.
+            "dc" => fixed(
+                "Washington, DC",
+                "DC Housing Code, 14 DCMR §501",
+                ((10, 1), (5, 1)),
+                (7, 23),
+                (68.0, 65.0),
+                &[
+                    "6:30am to 11pm: at least 68°F inside.",
+                    "11pm to 6:30am: at least 65°F inside.",
+                    "The 6am clock hour straddles the change and is checked against 65°F.",
+                ],
+            ),
+            "philadelphia" => fixed(
+                "Philadelphia",
+                "Philadelphia Property Maintenance Code PM-602 (two-family and larger buildings, rooming houses)",
+                ((10, 1), (4, 30)),
+                (0, 24),
+                (68.0, 68.0),
+                &[
+                    "All hours: at least 68°F in habitable rooms and bathrooms.",
+                    "In May and September heat is also required when it is below 60°F outside; those months are not checked here.",
+                ],
+            ),
+            "minnesota" => fixed(
+                "Minnesota",
+                "Minn. Stat. §504B.161 (units where the tenant does not control the heat)",
+                ((10, 1), (4, 30)),
+                (0, 24),
+                (68.0, 68.0),
+                &["All hours: at least 68°F in all places intended for habitation."],
+            ),
+            other => match other.strip_prefix("custom:") {
+                Some(spec) => Rule::custom(spec)?,
+                None => return Err(format!("unknown place '{other}'")),
+            },
+        })
+    }
+
+    fn custom(spec: &str) -> Result<Rule, String> {
+        let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
+        let usage = "a custom rule needs: season start (MM-DD), season end (MM-DD), day start hour, day end hour, day minimum °F, night minimum °F";
+        if parts.len() != 6 {
+            return Err(usage.into());
+        }
+        let md = |s: &str| -> Result<(u32, u32), String> {
+            let (m, d) = s
+                .split_once(['-', '/'])
+                .ok_or(format!("'{s}' is not a date like 10-01"))?;
+            let (m, d) = (
+                m.parse::<u32>()
+                    .map_err(|_| format!("'{s}' is not a date like 10-01"))?,
+                d.parse::<u32>()
+                    .map_err(|_| format!("'{s}' is not a date like 10-01"))?,
+            );
+            let days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+            if !(1..=12).contains(&m) || d < 1 || d > days[m as usize - 1] {
+                return Err(format!("'{s}' is not a real date"));
+            }
+            Ok((m, d))
+        };
+        let hour = |s: &str| match s.parse::<u32>() {
+            Ok(h) if h <= 24 => Ok(h),
+            _ => Err(format!("'{s}' is not an hour from 0 to 24")),
+        };
+        let temp = |s: &str| match s.parse::<f64>() {
+            Ok(t) if (40.0..=90.0).contains(&t) => Ok(t),
+            _ => Err(format!("'{s}' is not a minimum between 40 and 90 °F")),
+        };
+        let (start, end) = (md(parts[0])?, md(parts[1])?);
+        let (ds, de) = (hour(parts[2])?, hour(parts[3])?);
+        if ds > de {
+            return Err("the day start hour must not be after the day end hour".into());
+        }
+        let (dm, nm) = (temp(parts[4])?, temp(parts[5])?);
+        let mut summary = vec![];
+        if ds == de || (ds == 0 && de == 24) || dm == nm {
+            let m = if ds == de { nm } else { dm };
+            summary.push(format!("All hours: at least {m}°F inside."));
+        } else {
+            summary.push(format!(
+                "{} to {}: at least {dm}°F inside.",
+                ampm(ds),
+                ampm(de)
+            ));
+            summary.push(format!(
+                "{} to {}: at least {nm}°F inside.",
+                ampm(de),
+                ampm(ds)
+            ));
+        }
+        Ok(Rule {
+            name: "Custom rule".into(),
+            citation: "Custom rule entered by the user".into(),
+            season_start: start,
+            season_end: end,
+            day_start: ds,
+            day_end: de,
+            day_min: dm,
+            night_min: nm,
+            day_only_below_outdoor: None,
+            summary,
+        })
+    }
+
+    /// "October 1 to May 31".
+    pub fn season_text(&self) -> String {
+        format!(
+            "{} to {}",
+            month_day(self.season_start),
+            month_day(self.season_end)
+        )
+    }
+
+    pub fn in_season(&self, hour: Hour) -> bool {
+        let x = (hour.m, hour.d);
+        if self.season_start <= self.season_end {
+            self.season_start <= x && x <= self.season_end
+        } else {
+            x >= self.season_start || x <= self.season_end
+        }
+    }
+
+    fn is_day(&self, h: u32) -> bool {
+        (self.day_start..self.day_end).contains(&h)
+    }
+
+    /// The legal minimum for an hour (if any), and whether the reading breaks it.
+    pub fn check(&self, hour: Hour, indoor: f64, outdoor: Option<f64>) -> (Status, Option<f64>) {
+        if !self.in_season(hour) {
+            return (Status::OutOfSeason, None);
+        }
+        let required = if self.is_day(hour.h) {
+            match (self.day_only_below_outdoor, outdoor) {
+                (None, _) => Some(self.day_min),
+                (Some(limit), Some(o)) if o < limit => Some(self.day_min),
+                (Some(_), Some(_)) => None,
+                (Some(_), None) => {
+                    return (
+                        if indoor < self.day_min {
+                            Status::Possible
+                        } else {
+                            Status::Ok
+                        },
+                        None,
+                    )
+                }
+            }
+        } else {
+            Some(self.night_min)
+        };
+        match required {
+            Some(r) if indoor < r => (Status::Violation, required),
+            _ => (Status::Ok, required),
+        }
+    }
+
+    /// The rule as an HTML list, for the page.
+    pub fn summary_html(&self) -> String {
+        let mut out = format!(
+            "<p><strong>{}</strong>, {}:</p><ul>",
+            esc(&self.name),
+            esc(&self.season_text())
+        );
+        for s in &self.summary {
+            out.push_str(&format!("<li>{}</li>", esc(s)));
+        }
+        out.push_str(&format!(
+            "</ul><p class=\"muted\">{}.</p>",
+            esc(&self.citation)
+        ));
+        out
+    }
+}
+
+/// The legal minimum for an hour (if any) under New York City's heat law,
+/// and whether the reading breaks it. See [`Rule::check`] for other places.
+pub fn check(hour: Hour, indoor: f64, outdoor: Option<f64>) -> (Status, Option<f64>) {
+    Rule::nyc().check(hour, indoor, outdoor)
 }
 
 // ---------- CSV reading ----------
@@ -160,6 +441,7 @@ enum Unit {
 fn unit_of(header: &str) -> Unit {
     let h = header.to_lowercase();
     if h.contains("°c")
+        || h.contains('℃')
         || h.contains("(c)")
         || h.contains("[c]")
         || h.contains("celsius")
@@ -168,6 +450,7 @@ fn unit_of(header: &str) -> Unit {
     {
         Unit::C
     } else if h.contains("°f")
+        || h.contains('℉')
         || h.contains("(f)")
         || h.contains("[f]")
         || h.contains("fahrenheit")
@@ -196,7 +479,11 @@ pub fn parse_series(text: &str, guess_unit: bool) -> Result<Series, String> {
     let lower: Vec<String> = header.iter().map(|h| h.to_lowercase()).collect();
     let find = |pred: &dyn Fn(&str) -> bool| lower.iter().position(|h| pred(h));
     let temp = find(&|h| {
-        (h.contains("temp") || h.contains("°f") || h.contains("°c"))
+        (h.contains("temp")
+            || h.contains("°f")
+            || h.contains("°c")
+            || h.contains('℉')
+            || h.contains('℃'))
             && !["dew", "index", "feel", "probe 2"]
                 .iter()
                 .any(|x| h.contains(x))
@@ -210,15 +497,24 @@ pub fn parse_series(text: &str, guess_unit: bool) -> Result<Series, String> {
         ));
     };
     // "Date" and "Time" in separate columns.
-    let time_col = (lower[stamp] == "date")
-        .then(|| find(&|h| h == "time"))
+    let time_col = (lower[stamp].contains("date") && !lower[stamp].contains("time"))
+        .then(|| {
+            find(&|h| h == "time").or_else(|| find(&|h| h.contains("time") && !h.contains("zone")))
+        })
         .flatten();
 
     // Hours are compared in local time; UTC or offset times would shift every hour.
     let utc = |t: &str| {
         let t = t.trim().trim_matches('"');
-        t.ends_with('Z') || t.len() > 16 && t[16..].contains(['+', '-'])
+        t.ends_with('Z') || t.get(16..).is_some_and(|r| r.contains(['+', '-']))
     };
+    let utc_header = |i: usize| lower[i].contains("utc") || lower[i].contains("gmt");
+    if utc_header(stamp) || time_col.is_some_and(utc_header) {
+        return Err(format!(
+            "the times in '{}' are in UTC; export the log in local time",
+            header[time_col.unwrap_or(stamp)]
+        ));
+    }
     if let Some(first) = text.lines().filter(|l| !l.trim().is_empty()).nth(1) {
         if split_line(first, sep).get(stamp).is_some_and(|t| utc(t)) {
             return Err(format!(
@@ -229,6 +525,7 @@ pub fn parse_series(text: &str, guess_unit: bool) -> Result<Series, String> {
     }
     let mut sums: BTreeMap<Hour, (f64, u32)> = BTreeMap::new();
     let mut bad = 0;
+    let mut has_clock = false;
     for line in lines {
         let row = split_line(line, sep);
         let when = match time_col {
@@ -239,6 +536,7 @@ pub fn parse_series(text: &str, guess_unit: bool) -> Result<Series, String> {
             ),
             None => row.get(stamp).cloned().unwrap_or_default(),
         };
+        has_clock |= when.contains(':');
         let parsed = parse_time(&when).zip(row.get(temp).and_then(|v| parse_number(v, sep == ';')));
         match parsed {
             Some(((y, m, d, h), v)) => {
@@ -253,6 +551,12 @@ pub fn parse_series(text: &str, guess_unit: bool) -> Result<Series, String> {
         return Err(format!(
             "found the columns '{}' and '{}', but no rows with a readable date and temperature",
             header[stamp], header[temp]
+        ));
+    }
+    if !has_clock {
+        return Err(format!(
+            "the column '{}' has dates but no time of day, so readings can't be put into hours",
+            header[stamp]
         ));
     }
     let mut s = Series::default();
@@ -303,13 +607,19 @@ pub struct Row {
     pub status: Status,
 }
 
+/// Every indoor hour checked against New York City's heat law.
 pub fn rows(indoor: &Series, outdoor: Option<&Series>) -> Vec<Row> {
+    rows_for(&Rule::nyc(), indoor, outdoor)
+}
+
+/// Every indoor hour checked against `rule`.
+pub fn rows_for(rule: &Rule, indoor: &Series, outdoor: Option<&Series>) -> Vec<Row> {
     indoor
         .hours
         .iter()
         .map(|(&hour, &t)| {
             let o = outdoor.and_then(|s| s.hours.get(&hour).copied());
-            let (status, required) = check(hour, t, o);
+            let (status, required) = rule.check(hour, t, o);
             Row {
                 hour,
                 indoor: t,
@@ -356,12 +666,28 @@ fn ranges(hours: &[u32]) -> String {
     out.join(", ")
 }
 
-/// Printable HTML: summary, then one line per day with a problem hour.
+/// Printable HTML for New York City: summary, then one line per day with a problem hour.
 pub fn report_html(rows: &[Row], warnings: &[String], have_outdoor: bool) -> String {
+    report_html_for(&Rule::nyc(), rows, warnings, have_outdoor)
+}
+
+/// Printable HTML for `rule`: summary, then one line per day with a problem hour.
+pub fn report_html_for(
+    rule: &Rule,
+    rows: &[Row],
+    warnings: &[String],
+    have_outdoor: bool,
+) -> String {
     let count = |s: Status| rows.iter().filter(|r| r.status == s).count();
     let (first, last) = (rows.first().map(|r| r.hour), rows.last().map(|r| r.hour));
     let mut out = String::new();
     out.push_str("<h2>Summary</h2><table class=\"summary\">");
+    out.push_str(&format!(
+        "<tr><th>Law checked</th><td>{}: {}, {}</td></tr>",
+        esc(&rule.name),
+        esc(&rule.citation),
+        esc(&rule.season_text())
+    ));
     if let (Some(a), Some(b)) = (first, last) {
         out.push_str(&format!(
             "<tr><th>Period</th><td>{} {} to {} {}</td></tr>",
@@ -395,7 +721,10 @@ pub fn report_html(rows: &[Row], warnings: &[String], have_outdoor: bool) -> Str
         out.push_str(&format!("<tr><th>{k}</th><td>{v}</td></tr>"));
     }
     if possible > 0 {
-        out.push_str(&format!("<tr><th>Daytime hours below 68°F with no outdoor temperature</th><td>{possible}</td></tr>"));
+        out.push_str(&format!(
+            "<tr><th>Daytime hours below {}°F with no outdoor temperature</th><td>{possible}</td></tr>",
+            rule.day_min
+        ));
     }
     if let Some(low) = rows
         .iter()
@@ -408,14 +737,21 @@ pub fn report_html(rows: &[Row], warnings: &[String], have_outdoor: bool) -> Str
         ));
     }
     out.push_str("</table>");
-    if !have_outdoor {
-        out.push_str("<p class=\"note\">No outdoor temperatures were given, so daytime hours can only be marked \"possible\". Night hours (10pm–6am) need no outdoor temperature.</p>");
+    if !have_outdoor && rule.day_only_below_outdoor.is_some() {
+        out.push_str(&format!(
+            "<p class=\"note\">No outdoor temperatures were given, so daytime hours can only be marked \"possible\". Night hours ({}–{}) need no outdoor temperature.</p>",
+            ampm(rule.day_end),
+            ampm(rule.day_start)
+        ));
     }
     for w in warnings {
         out.push_str(&format!("<p class=\"note\">Note: {}</p>", esc(w)));
     }
     if out_of_season(rows) {
-        out.push_str("<p class=\"note\">Some readings fall outside heat season (October 1 to May 31) and are not checked.</p>");
+        out.push_str(&format!(
+            "<p class=\"note\">Some readings fall outside heat season ({}) and are not checked.</p>",
+            rule.season_text()
+        ));
     }
     out.push_str("<h2>Days with problem hours</h2>");
     if by_day.is_empty() {
@@ -506,9 +842,23 @@ impl Checked {
     }
 }
 
-/// Checks an indoor log against the law. `outdoor_csv` may be empty.
+/// Checks an indoor log against New York City's heat law. `outdoor_csv` may be empty.
 #[wasm_bindgen]
 pub fn check_csv(indoor_csv: &str, outdoor_csv: &str) -> Result<Checked, String> {
+    check_csv_for(indoor_csv, outdoor_csv, "nyc")
+}
+
+/// The rule for a place id (see [`Rule::from_id`]) as an HTML list, for the page.
+#[wasm_bindgen]
+pub fn rule_summary(place: &str) -> Result<String, String> {
+    Ok(Rule::from_id(place)?.summary_html())
+}
+
+/// Checks an indoor log against the heat rule of `place` (an id from
+/// [`Rule::IDS`] or a `custom:` rule). `outdoor_csv` may be empty.
+#[wasm_bindgen]
+pub fn check_csv_for(indoor_csv: &str, outdoor_csv: &str, place: &str) -> Result<Checked, String> {
+    let rule = Rule::from_id(place)?;
     let indoor = parse_series(indoor_csv, true).map_err(|e| format!("Indoor file: {e}"))?;
     let outdoor = if outdoor_csv.trim().is_empty() {
         None
@@ -519,9 +869,9 @@ pub fn check_csv(indoor_csv: &str, outdoor_csv: &str) -> Result<Checked, String>
     if let Some(o) = &outdoor {
         warnings.extend(o.warnings.iter().map(|w| format!("outdoor file: {w}")));
     }
-    let rows = rows(&indoor, outdoor.as_ref());
+    let rows = rows_for(&rule, &indoor, outdoor.as_ref());
     Ok(Checked {
-        html: report_html(&rows, &warnings, outdoor.is_some()),
+        html: report_html_for(&rule, &rows, &warnings, outdoor.is_some()),
         csv: report_csv(&rows),
     })
 }
@@ -566,6 +916,145 @@ mod tests {
         assert_eq!(check(hr(9, 30, 2), 50.0, None).0, Status::OutOfSeason);
         assert_eq!(check(hr(10, 1, 2), 50.0, None).0, Status::Violation);
         assert_eq!(check(hr(5, 31, 2), 50.0, None).0, Status::Violation);
+    }
+
+    fn place(id: &str) -> Rule {
+        Rule::from_id(id).unwrap()
+    }
+
+    #[test]
+    fn nyc_is_the_default_and_unchanged() {
+        assert_eq!(place(""), Rule::nyc());
+        assert_eq!(place("nyc"), Rule::nyc());
+        assert_eq!(Rule::nyc().season_text(), "October 1 to May 31");
+        for id in Rule::IDS {
+            assert!(Rule::from_id(id).is_ok(), "{id}");
+        }
+        assert!(Rule::from_id("atlantis").unwrap_err().contains("atlantis"));
+    }
+
+    #[test]
+    fn chicago() {
+        let r = place("chicago");
+        // 68°F 8:30am–10:30pm; the straddling 8am and 10pm hours use 66°F.
+        assert_eq!(
+            r.check(hr(1, 5, 9), 67.0, None),
+            (Status::Violation, Some(68.0))
+        );
+        assert_eq!(
+            r.check(hr(1, 5, 21), 67.0, None),
+            (Status::Violation, Some(68.0))
+        );
+        assert_eq!(r.check(hr(1, 5, 8), 67.0, None), (Status::Ok, Some(66.0)));
+        assert_eq!(r.check(hr(1, 5, 22), 67.0, None), (Status::Ok, Some(66.0)));
+        assert_eq!(
+            r.check(hr(1, 5, 3), 65.9, None),
+            (Status::Violation, Some(66.0))
+        );
+        // No outdoor condition: a warm afternoon outside changes nothing.
+        assert_eq!(r.check(hr(1, 5, 14), 67.0, Some(70.0)).0, Status::Violation);
+        // September 15 until June 1.
+        assert_eq!(r.check(hr(9, 14, 3), 50.0, None).0, Status::OutOfSeason);
+        assert_eq!(r.check(hr(9, 15, 3), 50.0, None).0, Status::Violation);
+        assert_eq!(r.check(hr(5, 31, 3), 50.0, None).0, Status::Violation);
+        assert_eq!(r.check(hr(6, 1, 3), 50.0, None).0, Status::OutOfSeason);
+    }
+
+    #[test]
+    fn massachusetts() {
+        let r = place("massachusetts");
+        assert_eq!(
+            r.check(hr(12, 1, 7), 67.0, None),
+            (Status::Violation, Some(68.0))
+        );
+        assert_eq!(
+            r.check(hr(12, 1, 22), 67.0, None),
+            (Status::Violation, Some(68.0))
+        );
+        assert_eq!(r.check(hr(12, 1, 23), 64.0, None), (Status::Ok, Some(64.0)));
+        assert_eq!(
+            r.check(hr(12, 1, 6), 63.9, None),
+            (Status::Violation, Some(64.0))
+        );
+        assert_eq!(r.season_text(), "September 15 to May 31");
+        assert_eq!(r.check(hr(6, 1, 3), 50.0, None).0, Status::OutOfSeason);
+    }
+
+    #[test]
+    fn dc() {
+        let r = place("dc");
+        assert_eq!(r.check(hr(2, 1, 6), 66.0, None), (Status::Ok, Some(65.0)));
+        assert_eq!(
+            r.check(hr(2, 1, 7), 66.0, None),
+            (Status::Violation, Some(68.0))
+        );
+        assert_eq!(
+            r.check(hr(2, 1, 23), 64.0, None),
+            (Status::Violation, Some(65.0))
+        );
+        assert_eq!(r.check(hr(5, 1, 3), 50.0, None).0, Status::Violation);
+        assert_eq!(r.check(hr(5, 2, 3), 50.0, None).0, Status::OutOfSeason);
+        assert_eq!(r.check(hr(9, 30, 3), 50.0, None).0, Status::OutOfSeason);
+    }
+
+    #[test]
+    fn philadelphia_and_minnesota_need_68_at_all_hours() {
+        for id in ["philadelphia", "minnesota"] {
+            let r = place(id);
+            for h in 0..24 {
+                assert_eq!(
+                    r.check(hr(1, 5, h), 67.5, None),
+                    (Status::Violation, Some(68.0))
+                );
+            }
+            assert_eq!(r.check(hr(4, 30, 3), 50.0, None).0, Status::Violation);
+            assert_eq!(r.check(hr(5, 1, 3), 50.0, None).0, Status::OutOfSeason);
+            assert_eq!(r.check(hr(10, 1, 3), 50.0, None).0, Status::Violation);
+        }
+    }
+
+    #[test]
+    fn custom_rules() {
+        let r = place("custom:10-15,04-15,7,22,68,62");
+        assert_eq!(r.check(hr(10, 14, 3), 50.0, None).0, Status::OutOfSeason);
+        assert_eq!(
+            r.check(hr(10, 15, 7), 67.0, None),
+            (Status::Violation, Some(68.0))
+        );
+        assert_eq!(
+            r.check(hr(4, 15, 22), 61.0, None),
+            (Status::Violation, Some(62.0))
+        );
+        assert_eq!(r.check(hr(4, 16, 22), 61.0, None).0, Status::OutOfSeason);
+        assert_eq!(r.summary[0], "7am to 10pm: at least 68°F inside.");
+        assert_eq!(r.summary[1], "10pm to 7am: at least 62°F inside.");
+        // A season that does not wrap the new year (southern hemisphere style).
+        let r = place("custom:06-01,08-31,0,24,65,65");
+        assert_eq!(r.check(hr(7, 1, 2), 64.0, None).0, Status::Violation);
+        assert_eq!(r.check(hr(1, 1, 2), 64.0, None).0, Status::OutOfSeason);
+        assert_eq!(
+            r.summary,
+            vec!["All hours: at least 65°F inside.".to_string()]
+        );
+        for bad in [
+            "custom:10-01,05-31,6,22,68",
+            "custom:13-01,05-31,6,22,68,62",
+            "custom:02-30,05-31,6,22,68,62",
+            "custom:10-01,05-31,22,6,68,62",
+            "custom:10-01,05-31,6,25,68,62",
+            "custom:10-01,05-31,6,22,20,62",
+            "custom:october,05-31,6,22,68,62",
+        ] {
+            assert!(Rule::from_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn summary_is_escaped_html() {
+        let html = place("chicago").summary_html();
+        assert!(html.contains("<strong>Chicago</strong>, September 15 to May 31"));
+        assert!(html.contains("<li>8:30am to 10:30pm: at least 68°F inside.</li>"));
+        assert!(html.contains("14X-8-802.2.2"));
     }
 
     #[test]
@@ -635,6 +1124,51 @@ mod tests {
             assert!(e.contains("UTC"), "{t}: {e}");
         }
         assert!(parse_series("time,temp (F)\n11/03/2026 2:00:00 PM,61\n", false).is_ok());
+    }
+
+    #[test]
+    fn refuses_utc_named_in_the_header() {
+        // Values carry no offset, but the column says they are UTC: every hour would shift.
+        for h in ["Time (UTC)", "Timestamp UTC", "Date/Time (GMT)"] {
+            let e =
+                parse_series(&format!("{h},temp (F)\n2026-11-03 07:00,61\n"), false).unwrap_err();
+            assert!(e.contains("UTC"), "{h}: {e}");
+        }
+    }
+
+    #[test]
+    fn non_ascii_timestamps_do_not_panic() {
+        let r = parse_series("time,temp (F)\n2026年11月03日 02:00,61\n", false);
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn letterlike_degree_signs_name_the_unit() {
+        // Inkbird and others write ℉ / ℃ (single characters), not °F / °C.
+        let s = parse_series("Time,Temperature(℉)\n2026-11-03 02:00,61\n", false).unwrap();
+        assert_eq!(s.hours[&hr(11, 3, 2)], 61.0);
+        assert!(s.warnings.is_empty());
+        let s = parse_series("Time,Temperature(℃)\n2026-11-03 02:00,17\n", false).unwrap();
+        assert_eq!(s.hours[&hr(11, 3, 2)], 62.6);
+    }
+
+    #[test]
+    fn a_time_column_not_named_exactly_time_is_used() {
+        // Readings at 2am and 3pm must not collapse into one midnight hour.
+        let s = parse_series(
+            "Date,Time (24h),Temperature (F)\n2026-11-03,02:00,60\n2026-11-03,15:00,70\n",
+            false,
+        )
+        .unwrap();
+        assert_eq!(s.hours[&hr(11, 3, 2)], 60.0);
+        assert_eq!(s.hours[&hr(11, 3, 15)], 70.0);
+        // A date with no time of day anywhere is refused, not read as midnight.
+        let e = parse_series(
+            "Date,Temperature (F)\n2026-11-03,60\n2026-11-03,70\n",
+            false,
+        )
+        .unwrap_err();
+        assert!(e.contains("time of day"), "{e}");
     }
 
     #[test]

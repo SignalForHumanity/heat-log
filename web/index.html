@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NYC Heat Log Check</title>
+<title>Heat Log Check: NYC, Chicago, Massachusetts, DC, Philadelphia, Minnesota</title>
 <style>
   :root { --fg: #1a1a1a; --bg: #fff; --muted: #555; --line: #ccc; --bad: #a40000; --accent: #0b5cad; }
   @media (prefers-color-scheme: dark) {
@@ -16,6 +16,9 @@
   legend { font-weight: 600; padding: 0 .3rem; }
   label { display: block; margin: .5rem 0 .2rem; }
   input[type=file] { max-width: 100%; }
+  [hidden] { display: none !important; }
+  select, input[type=text], input[type=number] { font: inherit; max-width: 100%; }
+  .custom-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 0 1rem; }
   button { font: inherit; padding: .5rem 1rem; margin: .5rem .5rem 0 0; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--bg); cursor: pointer; }
   button.plain { background: none; color: var(--accent); }
   button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
@@ -33,20 +36,42 @@
 </head>
 <body>
 <header class="intro">
-  <h1>NYC heat log check</h1>
-  <p>Have a thermometer that records the temperature and exports a CSV file (SensorPush, Govee, ThermoPro, Inkbird and others do)? This page checks every hour of it against New York City's heat law and makes a log you can print for 311, HPD, a lawyer, or Housing Court.</p>
+  <h1>Heat log check</h1>
+  <p>Have a thermometer that records the temperature and exports a CSV file (SensorPush, Govee, ThermoPro, Inkbird and others do)? This page checks every hour of it against your city's or state's heat law and makes a log you can print for 311, a housing inspector, a lawyer, or court.</p>
   <p><strong>Your file never leaves this device.</strong> It is read and checked here, in your browser.</p>
-  <details>
-    <summary>What the law requires (October 1 to May 31)</summary>
-    <ul>
-      <li><strong>6am to 10pm:</strong> at least 68°F inside whenever it is below 55°F outside.</li>
-      <li><strong>10pm to 6am:</strong> at least 62°F inside, whatever the weather.</li>
-    </ul>
-    <p class="muted">NYC Housing Maintenance Code §27-2029. Hot water (120°F at the tap, all year) is not covered here.</p>
-  </details>
 </header>
 
 <form id="form">
+  <fieldset>
+    <legend>Where do you live?</legend>
+    <label for="place">Heat law to check</label>
+    <select id="place">
+      <option value="nyc">New York City</option>
+      <option value="chicago">Chicago</option>
+      <option value="massachusetts">Massachusetts (Boston and all towns)</option>
+      <option value="dc">Washington, DC</option>
+      <option value="philadelphia">Philadelphia</option>
+      <option value="minnesota">Minnesota (Minneapolis, St. Paul and all cities)</option>
+      <option value="custom">Somewhere else: enter the rule</option>
+    </select>
+    <div id="custom" hidden>
+      <p class="muted">Look up your city's minimum heat rule (often in the housing or property maintenance code) and enter it. Hours use a 24-hour clock: 6 is 6am, 22 is 10pm.</p>
+      <div class="custom-grid">
+        <label>Heat season starts (MM-DD)<br><input id="c-start" type="text" value="10-01" inputmode="numeric" size="6"></label>
+        <label>Heat season ends (MM-DD)<br><input id="c-end" type="text" value="05-31" inputmode="numeric" size="6"></label>
+        <label>Daytime starts at hour<br><input id="c-ds" type="number" min="0" max="24" value="6"></label>
+        <label>Daytime ends at hour<br><input id="c-de" type="number" min="0" max="24" value="22"></label>
+        <label>Daytime minimum °F<br><input id="c-dm" type="number" min="40" max="90" step="0.5" value="68"></label>
+        <label>Night minimum °F<br><input id="c-nm" type="number" min="40" max="90" step="0.5" value="62"></label>
+      </div>
+    </div>
+    <details open>
+      <summary>What the law requires</summary>
+      <div id="rule"></div>
+      <p class="muted">Hot water is not covered here.</p>
+    </details>
+  </fieldset>
+
   <fieldset>
     <legend>1. Your thermometer's file</legend>
     <label for="indoor">Indoor temperature log (CSV)</label>
@@ -62,12 +87,12 @@
   </fieldset>
 
   <fieldset>
-    <legend>2. Outdoor temperature (for the daytime rule)</legend>
-    <label><input id="fetch" type="checkbox"> Get hourly Central Park temperatures from Open-Meteo</label>
-    <p class="muted">This sends only the first and last date of your log to open-meteo.com. These are modelled temperatures, not an official weather-station record; for court, ask for NOAA's certified Central Park data.</p>
+    <legend>2. Outdoor temperature <span id="outdoor-why">(for the daytime rule)</span></legend>
+    <label id="fetch-label"><input id="fetch" type="checkbox"> Get hourly <span id="fetch-where">Central Park</span> temperatures from Open-Meteo</label>
+    <p class="muted" id="fetch-note">This sends only the first and last date of your log to open-meteo.com. These are modelled temperatures, not an official weather-station record; for court, ask for NOAA's certified <span id="noaa-where">Central Park</span> data.</p>
     <label for="outdoor">Or use your own outdoor log (CSV, with °F or °C in the temperature column's name)</label>
     <input id="outdoor" type="file" accept=".csv,.txt,text/csv">
-    <p class="muted">Without either, night hours are still checked; daytime hours below 68°F are marked "possible".</p>
+    <p class="muted" id="outdoor-note">Without either, night hours are still checked; daytime hours below 68°F are marked "possible".</p>
   </fieldset>
 
   <button type="submit">Check my log</button>
@@ -87,7 +112,31 @@
 
 <footer>
   <h2>Getting help</h2>
-  <ul>
+  <ul data-place="chicago" hidden>
+    <li>Report no heat to <a href="https://311.chicago.gov/">Chicago 311</a>; the Department of Buildings inspects. See the city's <a href="https://www.chicago.gov/city/en/depts/bldgs/supp_info/chicago-heat-ordinance.html">heat ordinance page</a>.</li>
+    <li>Free tenant help: <a href="https://www.tenants-rights.org/">Metropolitan Tenants Organization</a> hotline.</li>
+  </ul>
+  <ul data-place="massachusetts" hidden>
+    <li>Report no heat to your local board of health; in Boston, call 311 or see <a href="https://www.boston.gov/departments/311/home-heating-help-tenants">home heating help for tenants</a>.</li>
+    <li>Free legal information: <a href="https://www.masslegalhelp.org/housing">MassLegalHelp, housing</a>.</li>
+  </ul>
+  <ul data-place="dc" hidden>
+    <li>Report no heat to the <a href="https://dob.dc.gov/service/dc-housing-code-standards">Department of Buildings</a> (or 311), and see the Attorney General's <a href="https://oag.dc.gov/release/tenant-alert-you-have-right-stay-warm-your">tenant alert on heat</a>.</li>
+    <li>Free help: the <a href="https://ota.dc.gov/">Office of the Tenant Advocate</a>.</li>
+  </ul>
+  <ul data-place="philadelphia" hidden>
+    <li>Report no heat to <a href="https://www.phila.gov/departments/philly311/">Philly311</a>; Licenses and Inspections prioritizes no-heat complaints.</li>
+    <li>Free tenant help: <a href="https://phillytenant.org/no-heat/">Philly Tenant</a>.</li>
+  </ul>
+  <ul data-place="minnesota" hidden>
+    <li>Report no heat to your city's housing inspections (Minneapolis: 311).</li>
+    <li>Free tenant hotline: <a href="https://homelinemn.org/2642/when-is-my-landlord-required-to-turn-the-heat-on/">HOME Line</a>.</li>
+  </ul>
+  <ul data-place="custom" hidden>
+    <li>Report no heat to your city's housing or code enforcement office (often through 311), and ask for the complaint number.</li>
+    <li>Find free legal help near you: <a href="https://www.lawhelp.org/">LawHelp.org</a>.</li>
+  </ul>
+  <ul data-place="nyc">
     <li>Report no heat to <a href="https://portal.311.nyc.gov/article/?kanumber=KA-01036">311</a>; ask for the complaint number.</li>
     <li>Met Council on Housing's <a href="https://www.metcouncilonhousing.org/">tenants' rights hotline</a> and its paper heat log.</li>
     <li>Free legal help: <a href="https://www.nyc.gov/site/hra/help/legal-services-for-tenants.page">NYC tenant legal services</a>.</li>
@@ -96,16 +145,60 @@
 </footer>
 
 <script type="module">
-  import init, { check_csv, date_range } from "./pkg/heat_log.js";
+  import init, { check_csv_for, date_range, rule_summary } from "./pkg/heat_log.js";
   const $ = (id) => document.getElementById(id);
   const ready = init();
   let csv = "";
 
-  async function outdoorFromOpenMeteo(indoorText) {
+  // Where to get modelled outdoor temperatures for each place (only NYC's rule needs them).
+  const WEATHER = {
+    nyc: { name: "Central Park", lat: "40.7789", lon: "-73.9692", tz: "America/New_York" },
+    chicago: { name: "Chicago (downtown)", lat: "41.8781", lon: "-87.6298", tz: "America/Chicago" },
+    massachusetts: { name: "Boston", lat: "42.3601", lon: "-71.0589", tz: "America/New_York" },
+    dc: { name: "Washington, DC", lat: "38.9072", lon: "-77.0369", tz: "America/New_York" },
+    philadelphia: { name: "Philadelphia", lat: "39.9526", lon: "-75.1652", tz: "America/New_York" },
+    minnesota: { name: "Minneapolis", lat: "44.9778", lon: "-93.2650", tz: "America/Chicago" },
+  };
+
+  function placeId() {
+    const p = $("place").value;
+    if (p !== "custom") return p;
+    const v = (id) => $(id).value.trim();
+    return "custom:" + [v("c-start"), v("c-end"), v("c-ds"), v("c-de"), v("c-dm"), v("c-nm")].join(",");
+  }
+
+  function showPlace() {
+    const p = $("place").value;
+    $("custom").hidden = p !== "custom";
+    document.querySelectorAll("footer ul[data-place]").forEach((u) => { u.hidden = u.dataset.place !== p; });
+    const w = WEATHER[p];
+    $("fetch-label").hidden = !w;
+    $("fetch-note").hidden = !w;
+    if (w) { $("fetch-where").textContent = w.name; $("noaa-where").textContent = w.name; }
+    if (!w) $("fetch").checked = false;
+    const nyc = p === "nyc";
+    $("outdoor-why").textContent = nyc ? "(for the daytime rule)" : "(optional, shown in the log)";
+    $("outdoor-note").textContent = nyc
+      ? "Without either, night hours are still checked; daytime hours below 68°F are marked \"possible\"."
+      : "This law does not depend on the weather, so every hour is checked without it.";
+    if (location.hash.slice(1) !== p) history.replaceState(null, "", p === "nyc" ? location.pathname : "#" + p);
+    ready.then(() => {
+      try { $("rule").innerHTML = rule_summary(placeId()); } // built in Rust; text is escaped
+      catch (err) { $("rule").textContent = String(err.message ?? err); }
+    });
+  }
+
+  const fromHash = location.hash.slice(1);
+  if ([...$("place").options].some((o) => o.value === fromHash)) $("place").value = fromHash;
+  $("place").addEventListener("change", showPlace);
+  $("custom").addEventListener("input", showPlace);
+  showPlace();
+
+  async function outdoorFromOpenMeteo(indoorText, w) {
     const [start, end] = date_range(indoorText).split(" ");
     const q = new URLSearchParams({
-      latitude: "40.7789", longitude: "-73.9692", hourly: "temperature_2m",
-      temperature_unit: "fahrenheit", timezone: "America/New_York", start_date: start, end_date: end,
+      latitude: w.lat, longitude: w.lon, hourly: "temperature_2m",
+      temperature_unit: "fahrenheit", timezone: w.tz, start_date: start, end_date: end,
     });
     const r = await fetch("https://archive-api.open-meteo.com/v1/archive?" + q);
     if (!r.ok) throw new Error("Open-Meteo did not answer (" + r.status + "). Try again later, or use your own outdoor file.");
@@ -124,10 +217,11 @@
     try {
       await ready;
       const indoor = await $("indoor").files[0].text();
+      const w = WEATHER[$("place").value];
       let outdoor = "";
       if ($("outdoor").files[0]) outdoor = await $("outdoor").files[0].text();
-      else if ($("fetch").checked) outdoor = await outdoorFromOpenMeteo(indoor);
-      const checked = check_csv(indoor, outdoor);
+      else if ($("fetch").checked && w) outdoor = await outdoorFromOpenMeteo(indoor, w);
+      const checked = check_csv_for(indoor, outdoor, placeId());
       $("pwho").textContent = $("who").value;
       $("report").innerHTML = checked.html; // built in Rust from numbers; file text is escaped
       csv = checked.csv;
