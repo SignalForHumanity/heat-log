@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Heat Log Check: NYC, Chicago, Massachusetts, DC, Philadelphia, Minnesota</title>
+<title>Heat Log Check: no-heat and too-hot laws for NYC, Chicago, Massachusetts, DC, Philadelphia, Minnesota, Maryland, LA County, Phoenix, Tucson, Tempe, Dallas</title>
 <style>
   :root { --fg: #1a1a1a; --bg: #fff; --muted: #555; --line: #ccc; --bad: #a40000; --accent: #0b5cad; }
   @media (prefers-color-scheme: dark) {
@@ -37,15 +37,16 @@
 <body>
 <header class="intro">
   <h1>Heat log check</h1>
-  <p>Have a thermometer that records the temperature and exports a CSV file (SensorPush, Govee, ThermoPro, Inkbird and others do)? This page checks every hour of it against your city's or state's heat law and makes a log you can print for 311, a housing inspector, a lawyer, or court.</p>
+  <p>Have a thermometer that records the temperature and exports a CSV file (SensorPush, Govee, ThermoPro, Inkbird and others do)? This page checks every hour of it against your city's or state's heat law, or in summer against its maximum indoor temperature (cooling) law, and makes a log you can print for 311, a housing inspector, a lawyer, or court.</p>
   <p><strong>Your file never leaves this device.</strong> It is read and checked here, in your browser.</p>
 </header>
 
 <form id="form">
   <fieldset>
     <legend>Where do you live?</legend>
-    <label for="place">Heat law to check</label>
+    <label for="place">Law to check</label>
     <select id="place">
+      <optgroup label="Too cold: minimum heat laws">
       <option value="nyc">New York City</option>
       <option value="chicago">Chicago</option>
       <option value="massachusetts">Massachusetts (Boston and all towns)</option>
@@ -53,6 +54,21 @@
       <option value="philadelphia">Philadelphia</option>
       <option value="minnesota">Minnesota (Minneapolis, St. Paul and all cities)</option>
       <option value="custom">Somewhere else: enter the rule</option>
+      </optgroup>
+      <optgroup label="Too hot: maximum indoor temperature (cooling) laws">
+      <option value="maryland">Maryland (statewide, from June 2026)</option>
+      <option value="montgomery-md">Montgomery County, MD</option>
+      <option value="prince-georges">Prince George's County, MD</option>
+      <option value="la-county">Los Angeles County (unincorporated and County Code cities)</option>
+      <option value="phoenix">Phoenix, air conditioning</option>
+      <option value="phoenix-evap">Phoenix, evaporative (swamp) cooler</option>
+      <option value="tucson">Tucson, air conditioning</option>
+      <option value="tucson-evap">Tucson, evaporative (swamp) cooler</option>
+      <option value="tempe">Tempe, air conditioning</option>
+      <option value="tempe-evap">Tempe, evaporative (swamp) cooler</option>
+      <option value="dallas">Dallas</option>
+      <option value="custom-cool">Somewhere else: enter the maximum</option>
+      </optgroup>
     </select>
     <div id="custom" hidden>
       <p class="muted">Look up your city's minimum heat rule (often in the housing or property maintenance code) and enter it. Hours use a 24-hour clock: 6 is 6am, 22 is 10pm.</p>
@@ -63,6 +79,14 @@
         <label>Daytime ends at hour<br><input id="c-de" type="number" min="0" max="24" value="22"></label>
         <label>Daytime minimum °F<br><input id="c-dm" type="number" min="40" max="90" step="0.5" value="68"></label>
         <label>Night minimum °F<br><input id="c-nm" type="number" min="40" max="90" step="0.5" value="62"></label>
+      </div>
+    </div>
+    <div id="custom-cool" hidden>
+      <p class="muted">Look up your city's maximum indoor temperature for rentals (often in the housing or property maintenance code) and enter it.</p>
+      <div class="custom-grid">
+        <label>Cooling season starts (MM-DD)<br><input id="cc-start" type="text" value="06-01" inputmode="numeric" size="6"></label>
+        <label>Cooling season ends (MM-DD)<br><input id="cc-end" type="text" value="09-30" inputmode="numeric" size="6"></label>
+        <label>Maximum °F<br><input id="cc-max" type="number" min="70" max="95" step="0.5" value="80"></label>
       </div>
     </div>
     <details open>
@@ -76,7 +100,7 @@
     <legend>1. Your thermometer's file</legend>
     <label for="indoor">Indoor temperature log (CSV)</label>
     <input id="indoor" type="file" accept=".csv,.txt,text/csv" required>
-    <p class="muted">Put the thermometer in the coldest room you use, away from windows, radiators and the floor.</p>
+    <p class="muted" id="placement">Put the thermometer in the coldest room you use, away from windows, radiators and the floor.</p>
   </fieldset>
 
   <fieldset>
@@ -104,7 +128,7 @@
     <button type="button" id="print">Print</button>
     <button type="button" class="plain" id="download">Download every hour (CSV)</button>
   </div>
-  <h1>Heat log</h1>
+  <h1 id="log-title">Heat log</h1>
   <p id="pwho"></p>
   <div id="report" class="table-wrap"></div>
   <p class="note">Each hour uses the average of that hour's readings. Thermometers are usually accurate to about ±1°F, so keep yours where it can't be disputed, and keep the original file.</p>
@@ -132,6 +156,26 @@
     <li>Report no heat to your city's housing inspections (Minneapolis: 311).</li>
     <li>Free tenant hotline: <a href="https://homelinemn.org/2642/when-is-my-landlord-required-to-turn-the-heat-on/">HOME Line</a>.</li>
   </ul>
+  <ul data-place="maryland montgomery-md prince-georges" hidden>
+    <li>Tell your landlord in writing first. Then report to your county's housing code enforcement (Montgomery County: 311 and DHCA; Prince George's: 311 and DPIE).</li>
+    <li>Free legal information: <a href="https://www.peoples-law.org/air-conditioning-required-residential-rental-property">Maryland People's Law Library, air conditioning in rentals</a>.</li>
+  </ul>
+  <ul data-place="la-county" hidden>
+    <li>Report to Los Angeles County Public Health, Environmental Health (housing complaints), or call 211 LA for help.</li>
+    <li>Free tenant help: <a href="https://dcba.lacounty.gov/rent-stabilization-program/">LA County Department of Consumer and Business Affairs</a>.</li>
+  </ul>
+  <ul data-place="phoenix phoenix-evap tucson tucson-evap tempe tempe-evap" hidden>
+    <li>Give your landlord written notice, then report to your city's code compliance office (Phoenix: Neighborhood Services; Tucson and Tempe: Code Compliance).</li>
+    <li>Arizona's Attorney General takes complaints about landlords and cooling: <a href="https://www.azag.gov/press-release/attorney-general-mayes-warns-landlords-about-air-conditioning-failures-reminds">tenant notice</a>. Free legal information: <a href="https://www.azcourts.gov/legalinfohub/Legal-Info-FAQs/Air-Conditioning-A-C-Issues">AZ Court Help, A/C issues</a>.</li>
+  </ul>
+  <ul data-place="dallas" hidden>
+    <li>Report to Dallas Code Compliance through 311.</li>
+    <li>Find free legal help near you: <a href="https://www.lawhelp.org/">LawHelp.org</a>.</li>
+  </ul>
+  <ul data-place="custom-cool" hidden>
+    <li>Report to your city's housing or code enforcement office (often through 311), and ask for the complaint number.</li>
+    <li>Find free legal help near you: <a href="https://www.lawhelp.org/">LawHelp.org</a>.</li>
+  </ul>
   <ul data-place="custom" hidden>
     <li>Report no heat to your city's housing or code enforcement office (often through 311), and ask for the complaint number.</li>
     <li>Find free legal help near you: <a href="https://www.lawhelp.org/">LawHelp.org</a>.</li>
@@ -158,28 +202,51 @@
     dc: { name: "Washington, DC", lat: "38.9072", lon: "-77.0369", tz: "America/New_York" },
     philadelphia: { name: "Philadelphia", lat: "39.9526", lon: "-75.1652", tz: "America/New_York" },
     minnesota: { name: "Minneapolis", lat: "44.9778", lon: "-93.2650", tz: "America/Chicago" },
+    maryland: { name: "Baltimore", lat: "39.2904", lon: "-76.6122", tz: "America/New_York" },
+    "montgomery-md": { name: "Rockville, MD", lat: "39.0840", lon: "-77.1528", tz: "America/New_York" },
+    "prince-georges": { name: "Largo, MD", lat: "38.8976", lon: "-76.8303", tz: "America/New_York" },
+    "la-county": { name: "Los Angeles", lat: "34.0522", lon: "-118.2437", tz: "America/Los_Angeles" },
+    phoenix: { name: "Phoenix", lat: "33.4484", lon: "-112.0740", tz: "America/Phoenix" },
+    "phoenix-evap": { name: "Phoenix", lat: "33.4484", lon: "-112.0740", tz: "America/Phoenix" },
+    tucson: { name: "Tucson", lat: "32.2226", lon: "-110.9747", tz: "America/Phoenix" },
+    "tucson-evap": { name: "Tucson", lat: "32.2226", lon: "-110.9747", tz: "America/Phoenix" },
+    tempe: { name: "Tempe", lat: "33.4255", lon: "-111.9400", tz: "America/Phoenix" },
+    "tempe-evap": { name: "Tempe", lat: "33.4255", lon: "-111.9400", tz: "America/Phoenix" },
+    dallas: { name: "Dallas", lat: "32.7767", lon: "-96.7970", tz: "America/Chicago" },
   };
+  const COOLING = new Set(["maryland", "montgomery-md", "prince-georges", "la-county", "phoenix", "phoenix-evap",
+    "tucson", "tucson-evap", "tempe", "tempe-evap", "dallas", "custom-cool"]);
 
   function placeId() {
     const p = $("place").value;
-    if (p !== "custom") return p;
     const v = (id) => $(id).value.trim();
+    if (p === "custom-cool") return "custom-cool:" + [v("cc-start"), v("cc-end"), v("cc-max")].join(",");
+    if (p !== "custom") return p;
     return "custom:" + [v("c-start"), v("c-end"), v("c-ds"), v("c-de"), v("c-dm"), v("c-nm")].join(",");
   }
 
   function showPlace() {
     const p = $("place").value;
     $("custom").hidden = p !== "custom";
-    document.querySelectorAll("footer ul[data-place]").forEach((u) => { u.hidden = u.dataset.place !== p; });
+    $("custom-cool").hidden = p !== "custom-cool";
+    const cooling = COOLING.has(p);
+    document.querySelectorAll("footer ul[data-place]").forEach((u) => { u.hidden = !u.dataset.place.split(" ").includes(p); });
+    $("placement").textContent = cooling
+      ? "Put the thermometer in the hottest room you live or sleep in, about 3 feet above the floor, out of direct sun and away from the stove and windows."
+      : "Put the thermometer in the coldest room you use, away from windows, radiators and the floor.";
+    $("log-title").textContent = cooling ? "Indoor heat log (cooling law)" : "Heat log";
     const w = WEATHER[p];
     $("fetch-label").hidden = !w;
     $("fetch-note").hidden = !w;
     if (w) { $("fetch-where").textContent = w.name; $("noaa-where").textContent = w.name; }
     if (!w) $("fetch").checked = false;
     const nyc = p === "nyc";
-    $("outdoor-why").textContent = nyc ? "(for the daytime rule)" : "(optional, shown in the log)";
+    const dallas = p === "dallas";
+    $("outdoor-why").textContent = nyc ? "(for the daytime rule)" : dallas ? "(for the 15-degree rule)" : "(optional, shown in the log)";
     $("outdoor-note").textContent = nyc
       ? "Without either, night hours are still checked; daytime hours below 68°F are marked \"possible\"."
+      : dallas
+      ? "Without either, only hours above 85°F are counted; the rule that the inside must be 15°F cooler than outside needs outdoor temperatures and is checked when it is above 85°F outside."
       : "This law does not depend on the weather, so every hour is checked without it.";
     if (location.hash.slice(1) !== p) history.replaceState(null, "", p === "nyc" ? location.pathname : "#" + p);
     ready.then(() => {
@@ -192,6 +259,7 @@
   if ([...$("place").options].some((o) => o.value === fromHash)) $("place").value = fromHash;
   $("place").addEventListener("change", showPlace);
   $("custom").addEventListener("input", showPlace);
+  $("custom-cool").addEventListener("input", showPlace);
   showPlace();
 
   async function outdoorFromOpenMeteo(indoorText, w) {

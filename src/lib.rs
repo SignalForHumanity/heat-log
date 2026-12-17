@@ -6,7 +6,9 @@
 //! - 10pm to 6am: at least 62°F inside, whatever the outdoor temperature.
 //!
 //! [`Rule::from_id`] adds Chicago, Massachusetts, Washington DC, Philadelphia,
-//! Minnesota and custom rules.
+//! Minnesota and custom rules, and maximum-temperature ("cooling") rules for
+//! Maryland, Los Angeles County, Phoenix, Tucson, Tempe, Dallas and custom
+//! cooling rules (see [`Rule::COOLING_IDS`]).
 //!
 //! All parsing and checking happens here, in plain Rust; `web/` is a thin page
 //! around [`check_csv_for`], [`rule_summary`] and [`date_range`].
@@ -73,6 +75,13 @@ pub struct Rule {
     pub night_min: f64,
     /// NYC only: the daytime minimum applies only when it is colder than this outside.
     pub day_only_below_outdoor: Option<f64>,
+    /// A cooling rule: `day_min` and `night_min` are then *maximums*, and an
+    /// hour breaks the rule when it is warmer than the limit.
+    pub cooling: bool,
+    /// Cooling rules only (Dallas): the inside must also be at least this many
+    /// °F cooler than outside, when the outdoor temperature is known and above
+    /// the cap.
+    pub cooler_than_outdoor_by: Option<f64>,
     /// The rule in plain words, one line per item, as the law states it.
     pub summary: Vec<String>,
 }
@@ -119,6 +128,8 @@ impl Rule {
             day_min: 68.0,
             night_min: 62.0,
             day_only_below_outdoor: Some(55.0),
+            cooling: false,
+            cooler_than_outdoor_by: None,
             summary: vec![
                 "6am to 10pm: at least 68°F inside whenever it is below 55°F outside.".into(),
                 "10pm to 6am: at least 62°F inside, whatever the weather.".into(),
@@ -146,6 +157,28 @@ impl Rule {
             day_min: mins.0,
             night_min: mins.1,
             day_only_below_outdoor: None,
+            cooling: false,
+            cooler_than_outdoor_by: None,
+            summary: summary.iter().map(|s| s.to_string()).collect(),
+        };
+        let all_year = ((1, 1), (12, 31));
+        let summer = ((6, 1), (9, 30));
+        let cool = |name: &str,
+                    citation: &str,
+                    season: ((u32, u32), (u32, u32)),
+                    max: f64,
+                    summary: &[&str]| Rule {
+            name: name.into(),
+            citation: citation.into(),
+            season_start: season.0,
+            season_end: season.1,
+            day_start: 0,
+            day_end: 24,
+            day_min: max,
+            night_min: max,
+            day_only_below_outdoor: None,
+            cooling: true,
+            cooler_than_outdoor_by: None,
             summary: summary.iter().map(|s| s.to_string()).collect(),
         };
         Ok(match id {
@@ -209,10 +242,163 @@ impl Rule {
                 (68.0, 68.0),
                 &["All hours: at least 68°F in all places intended for habitation."],
             ),
-            other => match other.strip_prefix("custom:") {
-                Some(spec) => Rule::custom(spec)?,
-                None => return Err(format!("unknown place '{other}'")),
+            // ---- cooling (maximum temperature) rules ----
+            // HB 153 (2026), Real Prop. §8-122(c): 80°F or lower, June 1 to September 30.
+            "maryland" => cool(
+                "Maryland",
+                "Md. Code, Real Property §8-122 (HB 153, 2026), A/C the landlord must provide or has provided",
+                summer,
+                80.0,
+                &[
+                    "June 1 to September 30: 80°F or lower inside, measured 3 feet above the floor.",
+                    "Covers units where the landlord must provide or has provided A/C (in force from June 1, 2026). Where the tenant controls the A/C, it must be able to reach 80°F.",
+                ],
+            ),
+            // Montgomery County Code §26-7 (Bill 24-19): 80°F, June 1 to September 30.
+            "montgomery-md" => cool(
+                "Montgomery County, MD",
+                "Montgomery County Code §26-7 (Bill 24-19)",
+                summer,
+                80.0,
+                &["June 1 to September 30: A/C able to keep each habitable room at 80°F or lower, measured 3 feet above the floor."],
+            ),
+            // CB-053-2020 / County Code §13-162.02: landlord-provided A/C, 80°F, from June 1.
+            "prince-georges" => cool(
+                "Prince George's County, MD",
+                "Prince George's County Code §13-162.02 (CB-053-2020), A/C provided by the landlord",
+                summer,
+                80.0,
+                &["June 1 to September 30: A/C provided by the landlord must cool to 80°F or lower inside."],
+            ),
+            // LA County Code ch. 11.20 (adopted Aug 12, 2025): 82°F, enforced from Jan 1, 2027.
+            "la-county" => cool(
+                "Los Angeles County (unincorporated areas and cities using the County Code)",
+                "Los Angeles County Code ch. 11.20, Safe Indoor Temperature (enforced from January 1, 2027)",
+                all_year,
+                82.0,
+                &[
+                    "All year: 82°F or lower in every habitable room.",
+                    "Applies in unincorporated LA County and cities that adopt the County Code, not the City of Los Angeles.",
+                    "Small-property landlords may at first keep only one habitable room at 82°F; check which rooms your landlord must cool.",
+                ],
+            ),
+            // Phoenix City Code §39-5: 82°F with air conditioning, 86°F with evaporative cooling.
+            "phoenix" => cool(
+                "Phoenix (air conditioning)",
+                "Phoenix City Code §39-5",
+                all_year,
+                82.0,
+                &["Where cooling is provided: habitable rooms, bathrooms and toilet rooms at 82°F or lower with air conditioning."],
+            ),
+            "phoenix-evap" => cool(
+                "Phoenix (evaporative cooler)",
+                "Phoenix City Code §39-5",
+                all_year,
+                86.0,
+                &["Where cooling is provided: habitable rooms, bathrooms and toilet rooms at 86°F or lower with evaporative cooling."],
+            ),
+            // Tucson Code §16-11: A/C at or below 82°F, evaporative below 86°F.
+            "tucson" => cool(
+                "Tucson (air conditioning)",
+                "Tucson City Code §16-11",
+                all_year,
+                82.0,
+                &["Air conditioners must be able to keep the inside at or below 82°F."],
+            ),
+            "tucson-evap" => cool(
+                "Tucson (evaporative cooler)",
+                "Tucson City Code §16-11",
+                all_year,
+                86.0,
+                &[
+                    "Evaporative coolers must be able to keep the inside below 86°F.",
+                    "Only hours above 86°F are counted, so an hour at exactly 86°F is not listed.",
+                ],
+            ),
+            // Tempe City Code §21-34: 82°F A/C, 88°F evaporative.
+            "tempe" => cool(
+                "Tempe (air conditioning)",
+                "Tempe City Code §21-34",
+                all_year,
+                82.0,
+                &["All habitable rooms at 82°F or lower with air conditioning."],
+            ),
+            "tempe-evap" => cool(
+                "Tempe (evaporative cooler)",
+                "Tempe City Code §21-34",
+                all_year,
+                88.0,
+                &["All habitable rooms at 88°F or lower with evaporative cooling."],
+            ),
+            // Dallas City Code ch. 27: at least 15°F cooler than outside, never above 85°F.
+            "dallas" => Rule {
+                cooler_than_outdoor_by: Some(15.0),
+                ..cool(
+                    "Dallas",
+                    "Dallas City Code ch. 27 (Minimum Property Standards), refrigerated air",
+                    all_year,
+                    85.0,
+                    &[
+                        "Each habitable room: at least 15°F cooler than outside, and never above 85°F.",
+                        "Hours above 85°F are always counted; the 15-degree part needs outdoor temperatures and is only checked when it is above 85°F outside.",
+                    ],
+                )
             },
+            other => match (other.strip_prefix("custom:"), other.strip_prefix("custom-cool:")) {
+                (Some(spec), _) => Rule::custom(spec)?,
+                (_, Some(spec)) => Rule::custom_cool(spec)?,
+                _ => return Err(format!("unknown place '{other}'")),
+            },
+        })
+    }
+
+    /// The cooling ids accepted by [`Rule::from_id`], in the order the page lists them.
+    pub const COOLING_IDS: [&'static str; 11] = [
+        "maryland",
+        "montgomery-md",
+        "prince-georges",
+        "la-county",
+        "phoenix",
+        "phoenix-evap",
+        "tucson",
+        "tucson-evap",
+        "tempe",
+        "tempe-evap",
+        "dallas",
+    ];
+
+    /// `MM-DD,MM-DD,MAX`: season start and end (inclusive) and the maximum in °F.
+    fn custom_cool(spec: &str) -> Result<Rule, String> {
+        let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
+        if parts.len() != 3 {
+            return Err(
+                "a custom cooling rule needs: season start (MM-DD), season end (MM-DD), maximum °F"
+                    .into(),
+            );
+        }
+        let (start, end) = (parse_month_day(parts[0])?, parse_month_day(parts[1])?);
+        let max = match parts[2].parse::<f64>() {
+            Ok(t) if (70.0..=95.0).contains(&t) => t,
+            _ => {
+                return Err(format!(
+                    "'{}' is not a maximum between 70 and 95 °F",
+                    parts[2]
+                ))
+            }
+        };
+        Ok(Rule {
+            name: "Custom cooling rule".into(),
+            citation: "Custom cooling rule entered by the user".into(),
+            season_start: start,
+            season_end: end,
+            day_start: 0,
+            day_end: 24,
+            day_min: max,
+            night_min: max,
+            day_only_below_outdoor: None,
+            cooling: true,
+            cooler_than_outdoor_by: None,
+            summary: vec![format!("All hours: {max}°F or lower inside.")],
         })
     }
 
@@ -222,22 +408,7 @@ impl Rule {
         if parts.len() != 6 {
             return Err(usage.into());
         }
-        let md = |s: &str| -> Result<(u32, u32), String> {
-            let (m, d) = s
-                .split_once(['-', '/'])
-                .ok_or(format!("'{s}' is not a date like 10-01"))?;
-            let (m, d) = (
-                m.parse::<u32>()
-                    .map_err(|_| format!("'{s}' is not a date like 10-01"))?,
-                d.parse::<u32>()
-                    .map_err(|_| format!("'{s}' is not a date like 10-01"))?,
-            );
-            let days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-            if !(1..=12).contains(&m) || d < 1 || d > days[m as usize - 1] {
-                return Err(format!("'{s}' is not a real date"));
-            }
-            Ok((m, d))
-        };
+        let md = parse_month_day;
         let hour = |s: &str| match s.parse::<u32>() {
             Ok(h) if h <= 24 => Ok(h),
             _ => Err(format!("'{s}' is not an hour from 0 to 24")),
@@ -278,12 +449,17 @@ impl Rule {
             day_min: dm,
             night_min: nm,
             day_only_below_outdoor: None,
+            cooling: false,
+            cooler_than_outdoor_by: None,
             summary,
         })
     }
 
-    /// "October 1 to May 31".
+    /// "October 1 to May 31" (or "all year").
     pub fn season_text(&self) -> String {
+        if self.season_start == (1, 1) && self.season_end == (12, 31) {
+            return "all year".into();
+        }
         format!(
             "{} to {}",
             month_day(self.season_start),
@@ -305,9 +481,31 @@ impl Rule {
     }
 
     /// The legal minimum for an hour (if any), and whether the reading breaks it.
+    /// For a cooling rule the returned limit is the legal *maximum*.
     pub fn check(&self, hour: Hour, indoor: f64, outdoor: Option<f64>) -> (Status, Option<f64>) {
         if !self.in_season(hour) {
             return (Status::OutOfSeason, None);
+        }
+        if self.cooling {
+            let mut max = if self.is_day(hour.h) {
+                self.day_min
+            } else {
+                self.night_min
+            };
+            // The "N degrees cooler than outside" part is only applied when it is
+            // hotter outside than the cap. Below that it would demand 70°F or less
+            // (45°F on a 60°F winter day) and flag heated or mild hours, overstating.
+            if let (Some(by), Some(o)) = (self.cooler_than_outdoor_by, outdoor) {
+                if o > max {
+                    max = max.min(o - by);
+                }
+            }
+            let status = if indoor > max {
+                Status::Violation
+            } else {
+                Status::Ok
+            };
+            return (status, Some(max));
         }
         let required = if self.is_day(hour.h) {
             match (self.day_only_below_outdoor, outdoor) {
@@ -350,6 +548,23 @@ impl Rule {
         ));
         out
     }
+}
+
+fn parse_month_day(s: &str) -> Result<(u32, u32), String> {
+    let (m, d) = s
+        .split_once(['-', '/'])
+        .ok_or(format!("'{s}' is not a date like 10-01"))?;
+    let (m, d) = (
+        m.parse::<u32>()
+            .map_err(|_| format!("'{s}' is not a date like 10-01"))?,
+        d.parse::<u32>()
+            .map_err(|_| format!("'{s}' is not a date like 10-01"))?,
+    );
+    let days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1..=12).contains(&m) || d < 1 || d > days[m as usize - 1] {
+        return Err(format!("'{s}' is not a real date"));
+    }
+    Ok((m, d))
 }
 
 /// The legal minimum for an hour (if any) under New York City's heat law,
@@ -679,6 +894,24 @@ pub fn report_html_for(
     have_outdoor: bool,
 ) -> String {
     let count = |s: Status| rows.iter().filter(|r| r.status == s).count();
+    let cool = rule.cooling;
+    let (beyond, beyond_short, extreme, extreme_inside, season_word) = if cool {
+        (
+            "above the legal maximum",
+            "above the maximum",
+            "Highest",
+            "Highest inside",
+            "cooling season",
+        )
+    } else {
+        (
+            "below the legal minimum",
+            "below the minimum",
+            "Lowest",
+            "Lowest inside",
+            "heat season",
+        )
+    };
     let (first, last) = (rows.first().map(|r| r.hour), rows.last().map(|r| r.hour));
     let mut out = String::new();
     out.push_str("<h2>Summary</h2><table class=\"summary\">");
@@ -708,7 +941,7 @@ pub fn report_html_for(
     }
     for (k, v) in [
         ("Hours with a reading", rows.len().to_string()),
-        ("Hours below the legal minimum", violations.to_string()),
+        (format!("Hours {beyond}").as_str(), violations.to_string()),
         (
             "Days with at least one such hour",
             by_day
@@ -726,14 +959,21 @@ pub fn report_html_for(
             rule.day_min
         ));
     }
+    let worst = |a: &f64, b: &f64| {
+        if cool {
+            b.total_cmp(a)
+        } else {
+            a.total_cmp(b)
+        }
+    };
     if let Some(low) = rows
         .iter()
         .filter(|r| r.status == Status::Violation)
         .map(|r| r.indoor)
-        .min_by(f64::total_cmp)
+        .min_by(worst)
     {
         out.push_str(&format!(
-            "<tr><th>Lowest indoor temperature in a violation hour</th><td>{low:.1}°F</td></tr>"
+            "<tr><th>{extreme} indoor temperature in a violation hour</th><td>{low:.1}°F</td></tr>"
         ));
     }
     out.push_str("</table>");
@@ -744,21 +984,29 @@ pub fn report_html_for(
             ampm(rule.day_start)
         ));
     }
+    if !have_outdoor {
+        if let Some(by) = rule.cooler_than_outdoor_by {
+            out.push_str(&format!(
+                "<p class=\"note\">No outdoor temperatures were given, so only hours above {}°F are counted. The rule that the inside must be {by}°F cooler than outside was not checked.</p>",
+                rule.day_min
+            ));
+        }
+    }
     for w in warnings {
         out.push_str(&format!("<p class=\"note\">Note: {}</p>", esc(w)));
     }
     if out_of_season(rows) {
         out.push_str(&format!(
-            "<p class=\"note\">Some readings fall outside heat season ({}) and are not checked.</p>",
+            "<p class=\"note\">Some readings fall outside {season_word} ({}) and are not checked.</p>",
             rule.season_text()
         ));
     }
     out.push_str("<h2>Days with problem hours</h2>");
     if by_day.is_empty() {
-        out.push_str("<p>No hour was below the legal minimum.</p>");
+        out.push_str(&format!("<p>No hour was {beyond}.</p>"));
         return out;
     }
-    out.push_str("<table class=\"days\"><thead><tr><th>Date</th><th>Hours below the minimum</th><th>Lowest inside</th><th>Outside then</th></tr></thead><tbody>");
+    out.push_str(&format!("<table class=\"days\"><thead><tr><th>Date</th><th>Hours {beyond_short}</th><th>{extreme_inside}</th><th>Outside then</th></tr></thead><tbody>"));
     for (day, rs) in &by_day {
         let v: Vec<&&Row> = rs
             .iter()
@@ -776,7 +1024,7 @@ pub fn report_html_for(
         }
         let low = rs
             .iter()
-            .min_by(|a, b| a.indoor.total_cmp(&b.indoor))
+            .min_by(|a, b| worst(&a.indoor, &b.indoor))
             .unwrap();
         let outside = low.outdoor.map_or("–".to_string(), |o| format!("{o:.0}°F"));
         out.push_str(&format!(
@@ -793,9 +1041,24 @@ fn out_of_season(rows: &[Row]) -> bool {
     rows.iter().any(|r| r.status == Status::OutOfSeason)
 }
 
-/// Every hour, for a spreadsheet or a lawyer.
+/// Every hour, for a spreadsheet or a lawyer (heat rules).
 pub fn report_csv(rows: &[Row]) -> String {
-    let mut out = String::from("date,hour,indoor_f,outdoor_f,legal_minimum_f,status\n");
+    report_csv_impl(rows, false)
+}
+
+/// Every hour checked against `rule`. Heat rules give exactly [`report_csv`];
+/// cooling rules name the limit column `legal_maximum_f` and say "outside
+/// cooling season".
+pub fn report_csv_for(rule: &Rule, rows: &[Row]) -> String {
+    report_csv_impl(rows, rule.cooling)
+}
+
+fn report_csv_impl(rows: &[Row], cooling: bool) -> String {
+    let mut out = String::from(if cooling {
+        "date,hour,indoor_f,outdoor_f,legal_maximum_f,status\n"
+    } else {
+        "date,hour,indoor_f,outdoor_f,legal_minimum_f,status\n"
+    });
     for r in rows {
         let opt = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.1}"));
         out.push_str(&format!(
@@ -805,7 +1068,10 @@ pub fn report_csv(rows: &[Row]) -> String {
             r.indoor,
             opt(r.outdoor),
             opt(r.required),
-            r.status.label()
+            match (cooling, r.status) {
+                (true, Status::OutOfSeason) => "outside cooling season",
+                (_, s) => s.label(),
+            }
         ));
     }
     out
@@ -872,7 +1138,7 @@ pub fn check_csv_for(indoor_csv: &str, outdoor_csv: &str, place: &str) -> Result
     let rows = rows_for(&rule, &indoor, outdoor.as_ref());
     Ok(Checked {
         html: report_html_for(&rule, &rows, &warnings, outdoor.is_some()),
-        csv: report_csv(&rows),
+        csv: report_csv_for(&rule, &rows),
     })
 }
 
@@ -1044,6 +1310,132 @@ mod tests {
             "custom:10-01,05-31,6,25,68,62",
             "custom:10-01,05-31,6,22,20,62",
             "custom:october,05-31,6,22,68,62",
+        ] {
+            assert!(Rule::from_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cooling_presets_have_their_limits_and_seasons() {
+        for (id, max, summer) in [
+            ("maryland", 80.0, true),
+            ("montgomery-md", 80.0, true),
+            ("prince-georges", 80.0, true),
+            ("la-county", 82.0, false),
+            ("phoenix", 82.0, false),
+            ("phoenix-evap", 86.0, false),
+            ("tucson", 82.0, false),
+            ("tucson-evap", 86.0, false),
+            ("tempe", 82.0, false),
+            ("tempe-evap", 88.0, false),
+            ("dallas", 85.0, false),
+        ] {
+            let r = place(id);
+            assert!(r.cooling, "{id}");
+            assert!(Rule::COOLING_IDS.contains(&id));
+            for h in [0, 3, 14, 23] {
+                // Exactly at the maximum is fine; above it is not.
+                assert_eq!(r.check(hr(7, 15, h), max, None), (Status::Ok, Some(max)));
+                assert_eq!(
+                    r.check(hr(7, 15, h), max + 0.1, None),
+                    (Status::Violation, Some(max)),
+                    "{id}"
+                );
+            }
+            let jan = r.check(hr(1, 15, 14), 99.0, None).0;
+            if summer {
+                assert_eq!(r.season_text(), "June 1 to September 30");
+                assert_eq!(jan, Status::OutOfSeason);
+                assert_eq!(r.check(hr(5, 31, 14), 99.0, None).0, Status::OutOfSeason);
+                assert_eq!(r.check(hr(6, 1, 14), 99.0, None).0, Status::Violation);
+                assert_eq!(r.check(hr(9, 30, 14), 99.0, None).0, Status::Violation);
+                assert_eq!(r.check(hr(10, 1, 14), 99.0, None).0, Status::OutOfSeason);
+            } else {
+                assert_eq!(r.season_text(), "all year");
+                assert_eq!(jan, Status::Violation);
+                assert_eq!(r.check(hr(12, 31, 23), 99.0, None).0, Status::Violation);
+            }
+        }
+        // Heat rules are not cooling rules, and cold is no cooling violation.
+        for id in Rule::IDS {
+            assert!(!place(id).cooling);
+        }
+        assert_eq!(
+            place("phoenix").check(hr(7, 1, 3), 40.0, None).0,
+            Status::Ok
+        );
+    }
+
+    #[test]
+    fn dallas_needs_15_degrees_below_outside_when_known() {
+        let r = place("dallas");
+        // 100°F outside: the limit is 85 (the cap), since 100-15 = 85.
+        assert_eq!(
+            r.check(hr(7, 1, 15), 86.0, Some(100.0)),
+            (Status::Violation, Some(85.0))
+        );
+        // 95°F outside: the limit is 80.
+        assert_eq!(
+            r.check(hr(7, 1, 15), 82.0, Some(95.0)),
+            (Status::Violation, Some(80.0))
+        );
+        assert_eq!(
+            r.check(hr(7, 1, 15), 80.0, Some(95.0)),
+            (Status::Ok, Some(80.0))
+        );
+        // 110°F outside: the cap of 85 still applies.
+        assert_eq!(
+            r.check(hr(7, 1, 15), 85.5, Some(110.0)),
+            (Status::Violation, Some(85.0))
+        );
+        // Without outdoor data only the 85°F cap is checked.
+        assert_eq!(r.check(hr(7, 1, 15), 84.0, None), (Status::Ok, Some(85.0)));
+    }
+
+    #[test]
+    fn dallas_15_degree_part_does_not_flag_mild_or_winter_hours() {
+        let r = place("dallas");
+        // January afternoon, 60°F outside, heat on at 70°F: no cooling violation.
+        assert_eq!(
+            r.check(hr(1, 15, 14), 70.0, Some(60.0)),
+            (Status::Ok, Some(85.0))
+        );
+        // A mild summer night, 75°F outside, A/C at 74°F: not a violation either.
+        assert_eq!(
+            r.check(hr(7, 1, 2), 74.0, Some(75.0)),
+            (Status::Ok, Some(85.0))
+        );
+        // Once it is hotter outside than the 85°F cap, the 15-degree part applies.
+        assert_eq!(
+            r.check(hr(7, 1, 15), 72.0, Some(86.0)),
+            (Status::Violation, Some(71.0))
+        );
+    }
+
+    #[test]
+    fn custom_cooling_rules() {
+        let r = place("custom-cool:05-15,09-15,81");
+        assert!(r.cooling);
+        assert_eq!(r.check(hr(5, 14, 3), 90.0, None).0, Status::OutOfSeason);
+        assert_eq!(
+            r.check(hr(5, 15, 3), 81.5, None),
+            (Status::Violation, Some(81.0))
+        );
+        assert_eq!(r.check(hr(9, 15, 3), 81.0, None).0, Status::Ok);
+        assert_eq!(
+            r.summary,
+            vec!["All hours: 81°F or lower inside.".to_string()]
+        );
+        assert_eq!(
+            place("custom-cool:01-01,12-31,80").season_text(),
+            "all year"
+        );
+        for bad in [
+            "custom-cool:05-15,09-15",
+            "custom-cool:05-15,09-15,60",
+            "custom-cool:05-15,09-15,hot",
+            "custom-cool:13-15,09-15,80",
+            "custom-cool:05-15,09-15,80,1",
         ] {
             assert!(Rule::from_id(bad).is_err(), "{bad}");
         }

@@ -11,8 +11,13 @@ few minutes and export a CSV file now cost $15 to $50, but there was nothing
 to turn that file into a log. Heat Seek NYC, the nonprofit whose sensors did
 this, has closed.
 
-This page reads the file, checks every hour against the heat law of the
-place you pick, and prints a log for 311, a housing inspector, a lawyer, or
+The same goes for summer. Maryland (statewide from June 2026), Los Angeles
+County (enforced from January 2027), Phoenix, Tucson, Tempe and Dallas set a
+*maximum* indoor temperature for rentals, and tenants whose air conditioning
+or swamp cooler fails are told to keep the same kind of log.
+
+This page reads the file, checks every hour against the heat law or the
+cooling law of the place you pick, and prints a log for 311, a housing inspector, a lawyer, or
 court. A tenant group can link straight to its place, for example
 `https://signalforhumanity.github.io/heat-log/#chicago`. The file is read in the
 browser and never uploaded. It works on a phone.
@@ -36,6 +41,33 @@ Other places (none of these depends on the outdoor temperature):
 | Minnesota (`#minnesota`) | Oct 1–Apr 30 | 68°F | 68°F | [Minn. Stat. §504B.161](https://www.revisor.mn.gov/statutes/cite/504b.161) |
 | Anywhere else (`#custom`) | you enter it | you enter it | you enter it | your city's code |
 
+### Too hot: maximum indoor temperature (cooling) laws
+
+An hour counts when its average is *above* the maximum; exactly at the
+maximum is fine.
+
+| Place (link id) | Season | Maximum | Source |
+|---|---|---|---|
+| Maryland, statewide (`#maryland`) | Jun 1–Sep 30 | 80°F | Real Prop. §8-122 (HB 153, 2026), units where the landlord must provide or has provided A/C, from June 1, 2026 ([PK Law summary](https://pklaw.com/articles/beat-the-heat-marylands-new-a-c-requirements-for-certain-residential-rental-units/)) |
+| Montgomery County, MD (`#montgomery-md`) | Jun 1–Sep 30 | 80°F | County Code §26-7 (Bill 24-19), [People's Law Library](https://www.peoples-law.org/air-conditioning-required-residential-rental-property) |
+| Prince George's County, MD (`#prince-georges`) | Jun 1–Sep 30 | 80°F | County Code §13-162.02 (CB-053-2020), landlord-provided A/C |
+| Los Angeles County (`#la-county`) | all year | 82°F | County Code ch. 11.20, unincorporated areas and cities using the County Code, enforced from Jan 1, 2027; small-property landlords may at first cool only one habitable room ([ordinance analysis](https://file.lacounty.gov/SDSInter/bos/supdocs/206128.pdf)) |
+| Phoenix (`#phoenix`, `#phoenix-evap`) | all year | 82°F A/C, 86°F evaporative | City Code §39-5 |
+| Tucson (`#tucson`, `#tucson-evap`) | all year | 82°F A/C, below 86°F evaporative | City Code §16-11 |
+| Tempe (`#tempe`, `#tempe-evap`) | all year | 82°F A/C, 88°F evaporative | City Code §21-34 |
+| Dallas (`#dallas`) | all year | 85°F, and at least 15°F cooler than outside | City Code ch. 27 |
+| Anywhere else (`#custom-cool`) | you enter it | you enter it | your city's code |
+
+Dallas's 15-degree part needs outdoor temperatures (Open-Meteo for Dallas,
+or your own file); without them only hours above 85°F are counted. The
+15-degree part is only applied when it is above 85°F outside; on milder days
+it would set limits of 70°F or less (45°F on a 60°F winter day) and flag
+ordinary hours, so the log never overstates. For
+Tucson's evaporative rule ("below 86°F") an hour at exactly 86°F is not
+listed, so the log never overstates. The Arizona city rules apply where the
+landlord provides cooling. New York City's cooling law (Local Law 23 of
+2026) starts in 2030 and is not included yet.
+
 Where a rule changes on the half hour (Chicago at 8:30am and 10:30pm, DC at
 6:30am), that clock hour is checked against the lower minimum, so the log
 never overstates. Hot water is not checked.
@@ -52,7 +84,9 @@ never overstates. Hot water is not checked.
   Open-Meteo's values are modelled, not an official station record. Without
   outdoor data, night hours are still checked and daytime hours below 68°F
   are marked "possible".
-- Hours outside heat season are listed but not checked.
+- Hours outside heat season (or cooling season) are listed but not checked.
+- For cooling rules the hourly CSV calls the limit column `legal_maximum_f`
+  instead of `legal_minimum_f`; heat-rule files are unchanged.
 
 ## Files it reads
 
@@ -76,6 +110,9 @@ with its first two lines.
   like a handwritten log, not independent evidence. Keep the original file,
   note where the thermometer was, and keep it away from windows, radiators
   and the floor. Consumer thermometers are typically accurate to about ±1°F.
+- Most cooling laws say the system must be *able* to keep the maximum. A
+  log of hot hours is evidence it did not; it does not show why (a broken
+  unit, a window left open, a thermostat set high). Note what you did.
 - Only the places listed, plus a custom rule. A city whose rule depends on
   the outdoor temperature (as NYC's does) needs code, not just the custom
   form; please open an issue with the rule and its source.

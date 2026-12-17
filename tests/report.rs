@@ -98,3 +98,62 @@ fn other_places_use_their_own_rule() {
         .unwrap()
         .contains("custom rule"));
 }
+
+#[test]
+fn cooling_rules_report_hours_above_the_maximum() {
+    use heat_log::check_csv_for;
+    let indoor = "Timestamp,Temperature_Fahrenheit\n\
+2026-07-14 02:00:00,84.0\n\
+2026-07-14 02:30:00,85.0\n\
+2026-07-14 03:00:00,81.0\n\
+2026-07-14 15:00:00,90.0\n\
+2026-07-15 15:00:00,82.0\n";
+    let c = check_csv_for(indoor, "", "phoenix").unwrap();
+    let csv = c.csv();
+    assert!(
+        csv.starts_with("date,hour,indoor_f,outdoor_f,legal_maximum_f,status\n"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("2026-07-14,02:00,84.5,,82.0,violation\n"),
+        "{csv}"
+    );
+    assert!(csv.contains("2026-07-14,03:00,81.0,,82.0,ok\n"));
+    assert!(csv.contains("2026-07-15,15:00,82.0,,82.0,ok\n"));
+    let html = c.html();
+    assert!(
+        html.contains("<th>Hours above the legal maximum</th><td>2</td>"),
+        "{html}"
+    );
+    assert!(html.contains("<th>Days with at least one such hour</th><td>1</td>"));
+    assert!(html.contains("<th>Highest indoor temperature in a violation hour</th><td>90.0°F</td>"));
+    assert!(html.contains("<th>Hours above the maximum</th><th>Highest inside</th>"));
+    assert!(html.contains("<td>2026-07-14</td><td>2am–3am, 3pm–4pm</td><td>90.0°F at 3pm</td>"));
+    assert!(!html.contains("minimum"));
+}
+
+#[test]
+fn maryland_is_checked_in_summer_only_and_dallas_uses_the_outdoor_file() {
+    use heat_log::check_csv_for;
+    let indoor = "Timestamp,Temperature_Fahrenheit\n\
+2026-05-31 15:00:00,85.0\n\
+2026-06-01 15:00:00,81.0\n";
+    let csv = check_csv_for(indoor, "", "maryland").unwrap().csv();
+    assert!(
+        csv.contains("2026-05-31,15:00,85.0,,,outside cooling season\n"),
+        "{csv}"
+    );
+    assert!(csv.contains("2026-06-01,15:00,81.0,,80.0,violation\n"));
+
+    let indoor = "Timestamp,Temperature_Fahrenheit\n2026-07-01 15:00:00,82.0\n";
+    let outdoor = "time,temperature (F)\n2026-07-01T15:00,95\n";
+    let c = check_csv_for(indoor, outdoor, "dallas").unwrap();
+    assert!(c
+        .csv()
+        .contains("2026-07-01,15:00,82.0,95.0,80.0,violation\n"));
+    let c = check_csv_for(indoor, "", "dallas").unwrap();
+    assert!(c.csv().contains("2026-07-01,15:00,82.0,,85.0,ok\n"));
+    assert!(c
+        .html()
+        .contains("15°F cooler than outside was not checked"));
+}
